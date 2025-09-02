@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Scroll-Controlled Video Experience</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            overflow: hidden;
+            background: #000;
+            position: relative;
+            height: 100vh;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+        }
+
+        #video-container {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #000;
+        }
+
+        #main-video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+
+        /* Progress indicator */
+        .progress-dots {
+            position: fixed;
+            right: 30px;
+            top: 50%;
+            transform: translateY(-50%);
+            z-index: 100;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.3);
+            transition: all 0.3s ease;
+            cursor: pointer;
+        }
+
+        .dot.active {
+            background: rgba(255, 255, 255, 0.9);
+            transform: scale(1.3);
+        }
+
+        .dot:hover {
+            background: rgba(255, 255, 255, 0.6);
+        }
+
+        /* Scroll hint */
+        .scroll-hint {
+            position: fixed;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 14px;
+            text-align: center;
+            z-index: 100;
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 0.7; }
+            50% { opacity: 1; }
+        }
+
+        .scroll-arrow {
+            width: 30px;
+            height: 30px;
+            margin: 10px auto;
+            border-right: 2px solid rgba(255, 255, 255, 0.7);
+            border-bottom: 2px solid rgba(255, 255, 255, 0.7);
+            transform: rotate(45deg);
+            animation: bounce 2s infinite;
+        }
+
+        @keyframes bounce {
+            0%, 100% { transform: rotate(45deg) translateY(0); }
+            50% { transform: rotate(45deg) translateY(-5px); }
+        }
+
+        /* Loading overlay */
+        .loading {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: #000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-size: 18px;
+            z-index: 1000;
+            transition: opacity 0.5s ease;
+        }
+
+        .loading.hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        /* Debug info (hidden by default) */
+        .debug-info {
+            position: fixed;
+            top: 10px;
+            left: 10px;
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 12px;
+            font-family: monospace;
+            z-index: 200;
+            display: none;
+        }
+
+        /* Mobile responsiveness */
+        @media (max-width: 768px) {
+            .progress-dots {
+                right: 15px;
+            }
+            
+            .scroll-hint {
+                font-size: 12px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <!-- Loading overlay -->
+    <div class="loading" id="loading">
+        <div>
+            <div style="margin-bottom: 20px;">Loading video experience...</div>
+            <div style="font-size: 14px; opacity: 0.7;">Please wait</div>
+        </div>
+    </div>
+
+    <!-- Video container -->
+    <div id="video-container">
+        <video id="main-video" playsinline muted preload="auto">
+            <source src="video.mp4" type="video/mp4">
+            <source src="video.webm" type="video/webm">
+            Your browser does not support the video tag.
+        </video>
+    </div>
+
+    <!-- Progress dots -->
+    <div class="progress-dots" id="progress-dots"></div>
+
+    <!-- Scroll hint -->
+    <div class="scroll-hint" id="scroll-hint">
+        <div class="scroll-arrow"></div>
+        <div>Scroll to explore</div>
+    </div>
+
+    <!-- Debug info -->
+    <div class="debug-info" id="debug">
+        <div>Section: <span id="debug-section">0</span>/<span id="debug-total">10</span></div>
+        <div>Time: <span id="debug-time">0.00</span>s</div>
+        <div>Frame: <span id="debug-frame">0</span></div>
+    </div>
+
+    <script>
+        // ============================================
+        // CONFIGURATION - CUSTOMIZE YOUR STOP POINTS HERE
+        // ============================================
+        
+        class ScrollVideoController {
+            constructor() {
+                this.video = document.getElementById('main-video');
+                this.loading = document.getElementById('loading');
+                this.scrollHint = document.getElementById('scroll-hint');
+                this.progressDots = document.getElementById('progress-dots');
+                this.debug = document.getElementById('debug');
+                
+                // Configuration - CUSTOMIZE THESE FRAME NUMBERS/TIMESTAMPS
+                // You can specify either frame numbers OR timestamps in seconds
+                // Option 1: Use frame numbers (will be converted to time based on fps)
+                this.useFrameNumbers = true; // Set to false to use timestamps instead
+                this.fps = 30; // Frames per second of your video
+                this.stopFrames = [0, 121, 175, 230, 300, 420, 540, 660, 780, 820, 900]; // Customize these frame numbers
+                                
+                this.totalSections = this.useFrameNumbers ? this.stopFrames.length - 1 : this.stopTimestamps.length - 1;
+                this.currentSection = 0;
+                this.isTransitioning = false;
+                this.videoDuration = 0;
+                this.sectionTimes = [];
+                
+                // Scroll/swipe handling
+                this.lastScrollTime = 0;
+                this.scrollThreshold = 300; // ms between scroll events
+                this.touchStartY = 0;
+                this.touchThreshold = 50; // pixels for swipe detection
+                
+                this.init();
+            }
+
+            init() {
+                // Wait for video metadata to load
+                this.video.addEventListener('loadedmetadata', () => {
+                    this.setupVideo();
+                    this.createProgressDots();
+                    this.hideLoading();
+                });
+
+                // Handle video load error
+                this.video.addEventListener('error', () => {
+                    this.showVideoError();
+                });
+
+                // Setup event listeners
+                this.setupEventListeners();
+            }
+
+            setupVideo() {
+                this.videoDuration = this.video.duration;
+                
+                // Calculate section times based on configuration
+                if (this.useFrameNumbers) {
+                    // Convert frame numbers to timestamps
+                    this.sectionTimes = this.stopFrames.map(frame => frame / this.fps);
+                } else {
+                    // Use timestamps directly
+                    this.sectionTimes = [...this.stopTimestamps];
+                }
+                
+                // Check for timestamps that exceed video duration
+                const invalidTimes = this.sectionTimes.filter(time => time > this.videoDuration);
+                if (invalidTimes.length > 0) {
+                    console.warn('Warning: Some stop points exceed video duration and will be ignored:', invalidTimes);
+                    // Filter out invalid timestamps
+                    this.sectionTimes = this.sectionTimes.filter(time => time <= this.videoDuration);
+                }
+                
+                // Update total sections based on valid timestamps
+                this.totalSections = this.sectionTimes.length - 1;
+                
+                // Log configuration for debugging
+                console.log('Video Configuration:', {
+                    duration: this.videoDuration,
+                    fps: this.fps,
+                    stopPoints: this.sectionTimes,
+                    totalSections: this.totalSections
+                });
+                
+                // Start at first frame
+                this.video.currentTime = this.sectionTimes[0];
+                this.video.pause();
+            }
+
+            createProgressDots() {
+                // Clear any existing dots
+                this.progressDots.innerHTML = '';
+                
+                // Create a dot for each section
+                for (let i = 0; i < this.sectionTimes.length; i++) {
+                    const dot = document.createElement('div');
+                    dot.className = 'dot';
+                    if (i === 0) dot.classList.add('active');
+                    dot.dataset.section = i;
+                    
+                    // Add tooltip showing frame/time
+                    dot.title = `Section ${i}: Frame ${Math.round(this.sectionTimes[i] * this.fps)} (${this.sectionTimes[i].toFixed(2)}s)`;
+                    
+                    // Click to jump to section
+                    dot.addEventListener('click', () => {
+                        this.goToSection(i);
+                    });
+                    
+                    this.progressDots.appendChild(dot);
+                }
+            }
+
+            setupEventListeners() {
+                // Mouse wheel events
+                window.addEventListener('wheel', (e) => {
+                    e.preventDefault();
+                    this.handleScroll(e.deltaY > 0 ? 'down' : 'up');
+                }, { passive: false });
+
+                // Touch events for mobile
+                let touchStartY = 0;
+                
+                window.addEventListener('touchstart', (e) => {
+                    touchStartY = e.touches[0].clientY;
+                }, { passive: true });
+
+                window.addEventListener('touchmove', (e) => {
+                    e.preventDefault();
+                }, { passive: false });
+
+                window.addEventListener('touchend', (e) => {
+                    const touchEndY = e.changedTouches[0].clientY;
+                    const diff = touchStartY - touchEndY;
+                    
+                    if (Math.abs(diff) > this.touchThreshold) {
+                        this.handleScroll(diff > 0 ? 'down' : 'up');
+                    }
+                }, { passive: true });
+
+                // Keyboard navigation
+                window.addEventListener('keydown', (e) => {
+                    if (e.key === 'ArrowDown' || e.key === ' ') {
+                        e.preventDefault();
+                        this.handleScroll('down');
+                    } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        this.handleScroll('up');
+                    } else if (e.key >= '0' && e.key <= '9') {
+                        // Number keys jump to sections (if they exist)
+                        const section = parseInt(e.key);
+                        if (section < this.sectionTimes.length) {
+                            this.goToSection(section);
+                        }
+                    }
+                });
+            }
+
+            handleScroll(direction) {
+                // Throttle scroll events
+                const now = Date.now();
+                if (now - this.lastScrollTime < this.scrollThreshold) {
+                    return;
+                }
+                this.lastScrollTime = now;
+
+                // Don't scroll if transitioning
+                if (this.isTransitioning) return;
+
+                if (direction === 'down' && this.currentSection < this.sectionTimes.length - 1) {
+                    this.goToSection(this.currentSection + 1);
+                } else if (direction === 'up' && this.currentSection > 0) {
+                    this.goToSection(this.currentSection - 1);
+                }
+            }
+
+            goToSection(sectionIndex) {
+                if (this.isTransitioning || sectionIndex === this.currentSection) return;
+                
+                this.isTransitioning = true;
+                
+                // Hide scroll hint after first interaction
+                if (this.scrollHint.style.display !== 'none') {
+                    this.scrollHint.style.opacity = '0';
+                    setTimeout(() => {
+                        this.scrollHint.style.display = 'none';
+                    }, 500);
+                }
+
+                const targetTime = this.sectionTimes[sectionIndex];
+                const currentTime = this.video.currentTime;
+                const isForward = targetTime > currentTime;
+                
+                // Update progress dots
+                this.updateProgressDots(sectionIndex);
+                
+                // Play at normal speed (1x)
+                this.video.playbackRate = isForward ? 1.0 : -1.0;
+                
+                const playToTarget = () => {
+                    this.video.play().then(() => {
+                        const checkTime = setInterval(() => {
+                            const current = this.video.currentTime;
+                            
+                            // Update debug info
+                            this.updateDebug(sectionIndex, current);
+                            
+                            // Check if we've reached the target
+                            if ((isForward && current >= targetTime) || 
+                                (!isForward && current <= targetTime)) {
+                                clearInterval(checkTime);
+                                this.video.pause();
+                                this.video.currentTime = targetTime;
+                                this.video.playbackRate = 1.0;
+                                this.currentSection = sectionIndex;
+                                this.isTransitioning = false;
+                            }
+                        }, 10);
+                    }).catch(err => {
+                        // Fallback: jump directly to target
+                        this.video.currentTime = targetTime;
+                        this.currentSection = sectionIndex;
+                        this.isTransitioning = false;
+                    });
+                };
+
+                // For reverse playback in browsers that don't support it
+                if (!isForward && this.video.playbackRate < 0 && !this.supportsReversePlayback()) {
+                    // Simulate reverse by jumping
+                    const steps = 30;
+                    let step = 0;
+                    const stepTime = (currentTime - targetTime) / steps;
+                    
+                    const reverseInterval = setInterval(() => {
+                        if (step >= steps) {
+                            clearInterval(reverseInterval);
+                            this.video.currentTime = targetTime;
+                            this.currentSection = sectionIndex;
+                            this.isTransitioning = false;
+                        } else {
+                            this.video.currentTime = currentTime - (stepTime * step);
+                            step++;
+                        }
+                        this.updateDebug(sectionIndex, this.video.currentTime);
+                    }, 33); // ~30fps
+                } else {
+                    playToTarget();
+                }
+            }
+
+            supportsReversePlayback() {
+                // Check if browser supports negative playback rate
+                // Most modern browsers do, but some mobile browsers don't
+                return true; // Simplified - in production, would do actual feature detection
+            }
+
+            updateProgressDots(activeIndex) {
+                const dots = this.progressDots.querySelectorAll('.dot');
+                dots.forEach((dot, index) => {
+                    if (index === activeIndex) {
+                        dot.classList.add('active');
+                    } else {
+                        dot.classList.remove('active');
+                    }
+                });
+            }
+
+            updateDebug(section, time) {
+                if (this.debug.style.display === 'block') {
+                    document.getElementById('debug-section').textContent = section;
+                    document.getElementById('debug-total').textContent = this.totalSections;
+                    document.getElementById('debug-time').textContent = time.toFixed(2);
+                    document.getElementById('debug-frame').textContent = Math.round(time * this.fps);
+                }
+            }
+
+            hideLoading() {
+                this.loading.classList.add('hidden');
+            }
+
+            showVideoError() {
+                this.loading.innerHTML = `
+                    <div style="text-align: center;">
+                        <div style="margin-bottom: 20px; color: #ff6b6b;">Video could not be loaded</div>
+                        <div style="font-size: 14px; opacity: 0.7;">
+                            Please ensure 'video.mp4' or 'video.webm' is in the root folder
+                        </div>
+                    </div>
+                `;
+            }
+        }
+
+        // Initialize when DOM is ready
+        document.addEventListener('DOMContentLoaded', () => {
+            const controller = new ScrollVideoController();
+            
+            // Toggle debug mode with 'D' key
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'd' || e.key === 'D') {
+                    const debug = document.getElementById('debug');
+                    debug.style.display = debug.style.display === 'none' ? 'block' : 'none';
+                }
+            });
+        });
+    </script>
+</body>
+</html>
